@@ -73,7 +73,7 @@ func (c *HTTPClient) List(ctx context.Context, path string, recursive bool, limi
 	}
 
 	headers := map[string]string{
-		"Content-Type": "application/json",
+		"Content-Type": "application/json", //nolint:goconst // pre-existing; flagged since golangci-lint v2.16
 	}
 
 	resp, err := c.makeRequest(ctx, http.MethodPost, apiURL+"/files/list_folder", headers, bytes.NewReader(body), false)
@@ -171,7 +171,7 @@ func (c *HTTPClient) DownloadRange(ctx context.Context, path string, start, leng
 	}
 
 	headers := map[string]string{
-		"Dropbox-API-Arg": string(argHeader),
+		"Dropbox-API-Arg": string(argHeader), //nolint:goconst // pre-existing; flagged since golangci-lint v2.16
 	}
 
 	// Add Range header if partial download is requested
@@ -232,7 +232,7 @@ func (c *HTTPClient) VerifyPath(ctx context.Context, path string) (bool, error) 
 func (c *HTTPClient) UploadFile(ctx context.Context, filepath string, content []byte) (*UploadFileResponse, error) {
 	response := &UploadFileResponse{}
 	headers := map[string]string{
-		"Content-Type":    "application/octet-stream",
+		"Content-Type":    "application/octet-stream", //nolint:goconst // pre-existing; flagged since golangci-lint v2.16
 		"Dropbox-API-Arg": fmt.Sprintf(`{"path": "%s","mode": "overwrite","mute": false}`, filepath),
 	}
 	resp, err := c.makeRequest(ctx, http.MethodPost, contentURL+"/files/upload", headers, bytes.NewReader(content), false)
