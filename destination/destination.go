@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/conduitio-labs/conduit-connector-dropbox/pkg/dropbox"
 	"github.com/conduitio/conduit-commons/opencdc"
@@ -239,6 +240,18 @@ func (d *Destination) getFilepath(r opencdc.Record) (string, error) {
 	filename, ok := r.Metadata[opencdc.MetadataFileName]
 	if !ok {
 		return "", ErrMissingFilename
+	}
+
+	// Refuse before any request: a path that is not valid UTF-8 would be
+	// written under another name (U+FFFD for the bad bytes). The error
+	// names the metadata key, not its value.
+	for key, val := range map[string]string{
+		opencdc.MetadataCollection: r.Metadata[opencdc.MetadataCollection],
+		opencdc.MetadataFileName:   filename,
+	} {
+		if !utf8.ValidString(val) {
+			return "", fmt.Errorf("%w: metadata %s is not valid UTF-8", dropbox.ErrPathNotUTF8, key)
+		}
 	}
 
 	return filepath.Join(d.config.Path, directory, filename), nil
