@@ -82,11 +82,11 @@ The steps for creating a token are described [here](#creating-a-token).
 version: 2.2
 pipelines:
   - id: example
-    type: source
     status: running
     connectors:
       - id: example
         plugin: "dropbox"
+        type: source
         settings:
           # Token is used to authenticate API access.
           # Type: string
@@ -167,11 +167,11 @@ pipelines:
 version: 2.2
 pipelines:
   - id: example
-    type: destination
     status: running
     connectors:
       - id: example
         plugin: "dropbox"
+        type: destination
         settings:
           # Token is used to authenticate API access.
           # Type: string

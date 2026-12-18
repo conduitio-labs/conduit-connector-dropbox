@@ -215,7 +215,7 @@ func (w *Worker) processDeletedFile(ctx context.Context, entry dropbox.Entry) er
 
 	metadata := opencdc.Metadata{
 		opencdc.MetadataFileName:   entry.Name,
-		"file_path":                entry.PathDisplay,
+		"file_path":                entry.PathDisplay, //nolint:goconst // pre-existing; flagged since golangci-lint v2.16
 		opencdc.MetadataCollection: filepath.Dir(entry.PathDisplay),
 	}
 
