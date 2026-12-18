@@ -1,6 +1,6 @@
 module github.com/conduitio-labs/conduit-connector-dropbox/tools
 
-go 1.26.11
+go 1.26.12
 
 tool (
 	github.com/conduitio/conduit-connector-sdk/conn-sdk-cli
