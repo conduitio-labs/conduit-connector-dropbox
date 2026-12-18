@@ -18,8 +18,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -71,5 +73,42 @@ func TestUploadFile_PathIsEncodedAsJSON(t *testing.T) {
 		if got.Path != p || got.Mode != "overwrite" || got.Mute {
 			t.Fatalf("%q: header decodes to %+v", p, got)
 		}
+	}
+}
+
+type failTransport struct{ called bool }
+
+func (f *failTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.called = true
+
+	return nil, errors.New("no request may be sent")
+}
+
+// A path that is not valid UTF-8 is refused before any request: the JSON
+// encoder would replace the bad byte with U+FFFD, so an upload, download or
+// delete would act on another name without an error.
+func TestPaths_InvalidUTF8Refused(t *testing.T) {
+	bad := "/bad-\xff-name.txt"
+	tr := &failTransport{}
+	c := &HTTPClient{accessToken: "t", httpClient: &http.Client{Transport: tr}}
+	ctx := context.Background()
+
+	_, errUpload := c.UploadFile(ctx, bad, []byte("x"))
+	_, errDownload := c.DownloadRange(ctx, bad, 0, 0)
+	_, errClose := c.CloseSession(ctx, bad, "s", 0)
+	errDelete := c.Delete(ctx, bad)
+
+	for name, err := range map[string]error{"upload": errUpload, "download": errDownload, "close session": errClose, "delete": errDelete} {
+		if !errors.Is(err, ErrPathNotUTF8) {
+			t.Errorf("%s: %v, want %v", name, err, ErrPathNotUTF8)
+		}
+
+		if err != nil && strings.Contains(err.Error(), "bad-") {
+			t.Errorf("%s: the error %q echoes the path", name, err)
+		}
+	}
+
+	if tr.called {
+		t.Fatal("a request was sent for an invalid path")
 	}
 }

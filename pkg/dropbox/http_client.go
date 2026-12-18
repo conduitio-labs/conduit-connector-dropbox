@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/goccy/go-json"
 )
@@ -33,6 +34,10 @@ var (
 	ErrExpiredCursor    = errors.New("dropbox: expired cursor")
 	ErrDropboxAPI       = errors.New("dropbox API error")
 	ErrNotAFolder       = errors.New("path must point to a directory, not a file")
+	// ErrPathNotUTF8 refuses a Dropbox path that is not valid UTF-8. The JSON
+	// encoder would replace the bad bytes with U+FFFD, so the file would be
+	// written, read or deleted under another name without an error.
+	ErrPathNotUTF8 = errors.New("dropbox.path_not_utf8")
 )
 
 const (
@@ -162,6 +167,10 @@ func (c *HTTPClient) Longpoll(ctx context.Context, cursor string, timeout time.D
 }
 
 func (c *HTTPClient) DownloadRange(ctx context.Context, path string, start, length uint64) (io.ReadCloser, error) {
+	if err := checkPath(path); err != nil {
+		return nil, err
+	}
+
 	argHeader, err := apiArg(struct {
 		Path string `json:"path"`
 	}{
@@ -231,6 +240,10 @@ func (c *HTTPClient) VerifyPath(ctx context.Context, path string) (bool, error) 
 
 // UploadFile uploads a file to remote dropbox filepath.
 func (c *HTTPClient) UploadFile(ctx context.Context, filepath string, content []byte) (*UploadFileResponse, error) {
+	if err := checkPath(filepath); err != nil {
+		return nil, err
+	}
+
 	response := &UploadFileResponse{}
 	// guard: upload-arg-json tests=TestUploadFile_PathIsEncodedAsJSON
 	arg, err := apiArg(map[string]any{"path": filepath, "mode": "overwrite", "mute": false})
@@ -297,6 +310,10 @@ func (c *HTTPClient) UploadChunk(ctx context.Context, sessionID string, content 
 }
 
 func (c *HTTPClient) CloseSession(ctx context.Context, filepath, sessionid string, offset uint) (*UploadFileResponse, error) {
+	if err := checkPath(filepath); err != nil {
+		return nil, err
+	}
+
 	cursor := map[string]interface{}{
 		"session_id": sessionid,
 		"offset":     offset,
@@ -332,6 +349,10 @@ func (c *HTTPClient) CloseSession(ctx context.Context, filepath, sessionid strin
 }
 
 func (c *HTTPClient) Delete(ctx context.Context, filepath string) error {
+	if err := checkPath(filepath); err != nil {
+		return err
+	}
+
 	req := struct {
 		Path string `json:"path"`
 	}{
@@ -379,6 +400,17 @@ func apiArg(v any) (string, error) {
 	}
 
 	return sb.String(), nil
+}
+
+// checkPath refuses a path that is not valid UTF-8 (see ErrPathNotUTF8). The
+// error does not echo the path.
+func checkPath(path string) error {
+	// guard: path-utf8 tests=TestPaths_InvalidUTF8Refused
+	if !utf8.ValidString(path) {
+		return fmt.Errorf("%w: the path is not valid UTF-8", ErrPathNotUTF8)
+	}
+
+	return nil
 }
 
 func (c *HTTPClient) makeRequest(ctx context.Context, method, url string, headers map[string]string, reqBody io.Reader, skipAuth bool) (*http.Response, error) { //nolint:unparam // every Dropbox API call is a POST today
