@@ -17,6 +17,8 @@ package destination
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -181,7 +183,7 @@ func TestDestination_Write(t *testing.T) {
 	// Names the Dropbox-API-Arg header carries as JSON: non-ASCII is sent as \uXXXX (with surrogate
 	// pairs above U+FFFF) and quotes are escaped. If Dropbox stored an escaped name literally, the files
 	// would land under another name; upload, download by the exact path, list and delete settle that.
-	for _, name := range []string{
+	for _, name := range []string{ //nolint:gosmopolitan // the test is about non-ASCII names
 		`ünï "q" 漢字 😀.txt`, // the mix: accents, quotes, CJK, an astral character
 		`naïve café.txt`,
 		`漢字 テスト.txt`,
@@ -193,12 +195,14 @@ func TestDestination_Write(t *testing.T) {
 			is := is.New(t)
 
 			content := []byte("content of " + name)
+			sum := sha256.Sum256(content)
 			record := opencdc.Record{
 				Operation: opencdc.OperationCreate,
 				Payload:   opencdc.Change{After: opencdc.RawData(content)},
 				Metadata: map[string]string{
 					opencdc.MetadataFileSize: strconv.Itoa(len(content)),
 					opencdc.MetadataFileName: name,
+					opencdc.MetadataFileHash: hex.EncodeToString(sum[:]),
 				},
 			}
 
@@ -219,7 +223,7 @@ func TestDestination_Write(t *testing.T) {
 			entries, _, _, err := client.List(ctx, testFolderPath, false, 100)
 			is.NoErr(err)
 
-			var names []string
+			names := make([]string, 0, len(entries))
 			for _, e := range entries {
 				names = append(names, e.Name)
 			}
