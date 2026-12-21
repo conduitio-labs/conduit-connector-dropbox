@@ -183,10 +183,10 @@ func TestDestination_Write(t *testing.T) {
 	// Names the Dropbox-API-Arg header carries as JSON: non-ASCII is sent as \uXXXX (with surrogate
 	// pairs above U+FFFF) and quotes are escaped. If Dropbox stored an escaped name literally, the files
 	// would land under another name; upload, download by the exact path, list and delete settle that.
-	for _, name := range []string{ //nolint:gosmopolitan // the test is about non-ASCII names
-		`ünï "q" 漢字 😀.txt`, // the mix: accents, quotes, CJK, an astral character
+	for _, name := range []string{
+		`ünï "q" 漢字 😀.txt`, //nolint:gosmopolitan // the test is about non-ASCII names: accents, quotes, CJK, an astral character
 		`naïve café.txt`,
-		`漢字 テスト.txt`,
+		`漢字 テスト.txt`, //nolint:gosmopolitan // the test is about non-ASCII names
 		`😀 emoji 🎉.txt`,
 		`say "hi".txt`,
 		`it's here.txt`,
