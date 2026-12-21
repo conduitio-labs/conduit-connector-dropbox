@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/goccy/go-json"
 )
@@ -32,6 +34,10 @@ var (
 	ErrExpiredCursor    = errors.New("dropbox: expired cursor")
 	ErrDropboxAPI       = errors.New("dropbox API error")
 	ErrNotAFolder       = errors.New("path must point to a directory, not a file")
+	// ErrPathNotUTF8 refuses a Dropbox path that is not valid UTF-8. The JSON
+	// encoder would replace the bad bytes with U+FFFD, so the file would be
+	// written, read or deleted under another name without an error.
+	ErrPathNotUTF8 = errors.New("dropbox.path_not_utf8")
 )
 
 const (
@@ -161,7 +167,11 @@ func (c *HTTPClient) Longpoll(ctx context.Context, cursor string, timeout time.D
 }
 
 func (c *HTTPClient) DownloadRange(ctx context.Context, path string, start, length uint64) (io.ReadCloser, error) {
-	argHeader, err := json.Marshal(struct {
+	if err := checkPath(path); err != nil {
+		return nil, err
+	}
+
+	argHeader, err := apiArg(struct {
 		Path string `json:"path"`
 	}{
 		Path: path,
@@ -171,7 +181,7 @@ func (c *HTTPClient) DownloadRange(ctx context.Context, path string, start, leng
 	}
 
 	headers := map[string]string{
-		"Dropbox-API-Arg": string(argHeader), //nolint:goconst // pre-existing; flagged since golangci-lint v2.16
+		"Dropbox-API-Arg": argHeader, //nolint:goconst // pre-existing; flagged since golangci-lint v2.16
 	}
 
 	// Add Range header if partial download is requested
@@ -230,10 +240,19 @@ func (c *HTTPClient) VerifyPath(ctx context.Context, path string) (bool, error) 
 
 // UploadFile uploads a file to remote dropbox filepath.
 func (c *HTTPClient) UploadFile(ctx context.Context, filepath string, content []byte) (*UploadFileResponse, error) {
+	if err := checkPath(filepath); err != nil {
+		return nil, err
+	}
+
 	response := &UploadFileResponse{}
+	// guard: upload-arg-json tests=TestUploadFile_PathIsEncodedAsJSON
+	arg, err := apiArg(map[string]any{"path": filepath, "mode": "overwrite", "mute": false})
+	if err != nil {
+		return nil, fmt.Errorf("marshal dropbox-api-arg failed: %w", err)
+	}
 	headers := map[string]string{
 		"Content-Type":    "application/octet-stream", //nolint:goconst // pre-existing; flagged since golangci-lint v2.16
-		"Dropbox-API-Arg": fmt.Sprintf(`{"path": "%s","mode": "overwrite","mute": false}`, filepath),
+		"Dropbox-API-Arg": arg,
 	}
 	resp, err := c.makeRequest(ctx, http.MethodPost, contentURL+"/files/upload", headers, bytes.NewReader(content), false)
 	if err != nil {
@@ -273,14 +292,14 @@ func (c *HTTPClient) UploadChunk(ctx context.Context, sessionID string, content 
 		"cursor": cursor,
 		"close":  false,
 	}
-	argJSON, err := json.Marshal(arg)
+	argJSON, err := apiArg(arg)
 	if err != nil {
 		return fmt.Errorf("error marshalling headers: %w", err)
 	}
 
 	headers := map[string]string{
 		"Content-Type":    "application/octet-stream",
-		"Dropbox-API-Arg": string(argJSON),
+		"Dropbox-API-Arg": argJSON,
 	}
 	resp, err := c.makeRequest(ctx, http.MethodPost, contentURL+"/files/upload_session/append_v2", headers, bytes.NewReader(content), false)
 	if err != nil {
@@ -291,6 +310,10 @@ func (c *HTTPClient) UploadChunk(ctx context.Context, sessionID string, content 
 }
 
 func (c *HTTPClient) CloseSession(ctx context.Context, filepath, sessionid string, offset uint) (*UploadFileResponse, error) {
+	if err := checkPath(filepath); err != nil {
+		return nil, err
+	}
+
 	cursor := map[string]interface{}{
 		"session_id": sessionid,
 		"offset":     offset,
@@ -304,14 +327,14 @@ func (c *HTTPClient) CloseSession(ctx context.Context, filepath, sessionid strin
 		"cursor": cursor,
 		"commit": commit,
 	}
-	argJSON, err := json.Marshal(finishArg)
+	argJSON, err := apiArg(finishArg)
 	if err != nil {
 		return nil, fmt.Errorf("error marshalling headers: %w", err)
 	}
 
 	headers := map[string]string{
 		"Content-Type":    "application/octet-stream",
-		"Dropbox-API-Arg": string(argJSON),
+		"Dropbox-API-Arg": argJSON,
 	}
 	response := &UploadFileResponse{}
 	resp, err := c.makeRequest(ctx, http.MethodPost, contentURL+"/files/upload_session/finish", headers, nil, false)
@@ -326,6 +349,10 @@ func (c *HTTPClient) CloseSession(ctx context.Context, filepath, sessionid strin
 }
 
 func (c *HTTPClient) Delete(ctx context.Context, filepath string) error {
+	if err := checkPath(filepath); err != nil {
+		return err
+	}
+
 	req := struct {
 		Path string `json:"path"`
 	}{
@@ -348,8 +375,45 @@ func (c *HTTPClient) Delete(ctx context.Context, filepath string) error {
 	return nil
 }
 
-//nolint:unparam // method may be used for non-POST in future
-func (c *HTTPClient) makeRequest(ctx context.Context, method, url string, headers map[string]string, reqBody io.Reader, skipAuth bool) (*http.Response, error) {
+// apiArg encodes v as the value of a Dropbox-API-Arg header: JSON from
+// encoding/json, so quotes, backslashes and control characters in a path are
+// escaped, with every character at or above U+007F written as a \uXXXX escape
+// (a UTF-16 surrogate pair above U+FFFF), because the value travels in an
+// HTTP header, which must be ASCII.
+func apiArg(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("marshal dropbox-api-arg: %w", err)
+	}
+
+	var sb strings.Builder
+	for _, r := range string(b) {
+		switch {
+		case r < 0x7f:
+			sb.WriteRune(r)
+		case r > 0xffff:
+			r1, r2 := utf16.EncodeRune(r)
+			fmt.Fprintf(&sb, "\\u%04x\\u%04x", r1, r2)
+		default:
+			fmt.Fprintf(&sb, "\\u%04x", r)
+		}
+	}
+
+	return sb.String(), nil
+}
+
+// checkPath refuses a path that is not valid UTF-8 (see ErrPathNotUTF8). The
+// error does not echo the path.
+func checkPath(path string) error {
+	// guard: path-utf8 tests=TestPaths_InvalidUTF8Refused
+	if !utf8.ValidString(path) {
+		return fmt.Errorf("%w: the path is not valid UTF-8", ErrPathNotUTF8)
+	}
+
+	return nil
+}
+
+func (c *HTTPClient) makeRequest(ctx context.Context, method, url string, headers map[string]string, reqBody io.Reader, skipAuth bool) (*http.Response, error) { //nolint:unparam // every Dropbox API call is a POST today
 	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("create request failed: %w", err)

@@ -17,9 +17,12 @@ package destination
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -176,6 +179,69 @@ func TestDestination_Write(t *testing.T) {
 		is.True(err != nil) // Expect error since file should be gone
 		strings.Contains(err.Error(), "dropbox API error: path/not_found/")
 	})
+
+	// Names the Dropbox-API-Arg header carries as JSON: non-ASCII is sent as \uXXXX (with surrogate
+	// pairs above U+FFFF) and quotes are escaped. If Dropbox stored an escaped name literally, the files
+	// would land under another name; upload, download by the exact path, list and delete settle that.
+	for _, name := range []string{
+		`ünï "q" 漢字 😀.txt`, //nolint:gosmopolitan // the test is about non-ASCII names: accents, quotes, CJK, an astral character
+		`naïve café.txt`,
+		`漢字 テスト.txt`, //nolint:gosmopolitan // the test is about non-ASCII names
+		`😀 emoji 🎉.txt`,
+		`say "hi".txt`,
+		`it's here.txt`,
+	} {
+		t.Run("NonASCIIAndQuotedName/"+name, func(t *testing.T) {
+			is := is.New(t)
+
+			content := []byte("content of " + name)
+			sum := sha256.Sum256(content)
+			record := opencdc.Record{
+				Operation: opencdc.OperationCreate,
+				Payload:   opencdc.Change{After: opencdc.RawData(content)},
+				Metadata: map[string]string{
+					opencdc.MetadataFileSize: strconv.Itoa(len(content)),
+					opencdc.MetadataFileName: name,
+					opencdc.MetadataFileHash: hex.EncodeToString(sum[:]),
+				},
+			}
+
+			n, err := dest.Write(ctx, []opencdc.Record{record})
+			is.NoErr(err)
+			is.Equal(n, 1)
+
+			// Downloaded by the exact path.
+			reader, err := client.DownloadRange(ctx, testFolderPath+"/"+name, 0, 0)
+			is.NoErr(err)
+
+			data, err := io.ReadAll(reader)
+			is.NoErr(err)
+			is.NoErr(reader.Close())
+			is.Equal(data, content)
+
+			// Listed under exactly that name.
+			entries, _, _, err := client.List(ctx, testFolderPath, false, 100)
+			is.NoErr(err)
+
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				names = append(names, e.Name)
+			}
+
+			is.True(slices.Contains(names, name)) // the listing holds exactly the name that was sent
+
+			// Deleted by the same name.
+			n, err = dest.Write(ctx, []opencdc.Record{{
+				Operation: opencdc.OperationDelete,
+				Metadata:  map[string]string{opencdc.MetadataFileName: name},
+			}})
+			is.NoErr(err)
+			is.Equal(n, 1)
+
+			_, err = client.DownloadRange(ctx, testFolderPath+"/"+name, 0, 0)
+			is.True(err != nil) // gone
+		})
+	}
 
 	t.Run("InvalidChunkMetadata", func(t *testing.T) {
 		is := is.New(t)
